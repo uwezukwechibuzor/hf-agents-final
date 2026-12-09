@@ -7,14 +7,42 @@ import pandas as pd
 from groq import Groq
 from ddgs import DDGS
 from youtube_transcript_api import YouTubeTranscriptApi
-from smolagents import CodeAgent, LiteLLMModel, tool
+from smolagents import CodeAgent, Model, ChatMessage, tool
 
 # --- Constants ---
 DEFAULT_API_URL = "https://" + "agents-course-unit4-scoring.hf.space"
 GITHUB_REPO_URL = "https://github.com/uwezukwechibuzor/hf-agents-final"
 HF_USERNAME = "Uwezukwe"
 
-# --- Lightweight Tools (Trimmed to stay under Groq's 8,000 TPM limit) ---
+# --- Direct Groq Model Wrapper (Zero 60-Second Sleeps) ---
+class FastGroqModel(Model):
+    def __init__(self, model_id: str, api_key: str):
+        super().__init__()
+        self.model_id = model_id
+        self.client = Groq(api_key=api_key, max_retries=0, timeout=25.0)
+
+    def generate(self, messages, stop_sequences=None, response_format=None, tools_to_call_from=None, **kwargs):
+        formatted_msgs = []
+        for msg in messages:
+            role = msg.role.value if hasattr(msg.role, "value") else str(msg.role)
+            if role == "tool-call":
+                role = "assistant"
+            elif role == "tool-response":
+                role = "user"
+            content = msg.content
+            if isinstance(content, list):
+                content = "\n".join([c.get("text", str(c)) if isinstance(c, dict) else str(c) for c in content])
+            formatted_msgs.append({"role": role, "content": str(content)})
+
+        response = self.client.chat.completions.create(
+            model=self.model_id,
+            messages=formatted_msgs,
+            stop=stop_sequences,
+            temperature=0.1,
+        )
+        return ChatMessage(role="assistant", content=response.choices[0].message.content)
+
+# --- Lightweight Tools ---
 @tool
 def wiki_search(query: str) -> str:
     """Searches Wikipedia and returns the top matching page content (up to 1800 chars).
@@ -65,11 +93,11 @@ class BasicAgent:
         if not api_key:
             raise ValueError("GROQ_API_KEY environment variable is not set!")
 
-        print("BasicAgent initialized with Groq CodeAgent...")
-        self.model = LiteLLMModel(
-            model_id="groq/openai/gpt-oss-120b",
+        print("BasicAgent initialized with FastGroqModel...")
+        # Uses openai/gpt-oss-120b directly via Groq SDK with max_retries=0
+        self.model = FastGroqModel(
+            model_id="openai/gpt-oss-120b",
             api_key=api_key,
-            num_retries=0,  # Prevents 60-second hangs on rate limits
         )
         self.agent = CodeAgent(
             tools=[wiki_search, web_search, get_youtube_transcript],
@@ -91,7 +119,7 @@ class BasicAgent:
             answer = answer.split("</think>")[-1].strip()
         answer = answer.strip("\"'`")
         print(f"--- Answer: {answer}")
-        time.sleep(5)  # Keeps TPM safely under Groq's 8,000 limit
+        time.sleep(2)
         return answer
 
 def transcribe_audio(file_path: str) -> str:
@@ -169,7 +197,7 @@ def run_and_submit_all():
                 "Question": question_text[:90] + "...",
                 "Submitted Answer": f"ERROR: {e}",
             })
-            time.sleep(6)
+            time.sleep(2)
 
     if not answers_payload:
         return "No answers produced.", pd.DataFrame(results_log)
