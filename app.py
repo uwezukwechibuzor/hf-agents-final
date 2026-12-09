@@ -14,10 +14,10 @@ DEFAULT_API_URL = "https://" + "agents-course-unit4-scoring.hf.space"
 GITHUB_REPO_URL = "https://github.com/uwezukwechibuzor/hf-agents-final"
 HF_USERNAME = "Uwezukwe"
 
-# --- Lightweight Tools ---
+# --- Lightweight Tools (Trimmed to stay under Groq's 8,000 TPM limit) ---
 @tool
 def wiki_search(query: str) -> str:
-    """Searches Wikipedia and returns the top matching page content (up to 3000 chars).
+    """Searches Wikipedia and returns the top matching page content (up to 1800 chars).
     Args:
         query: The topic, person, or event to look up on Wikipedia.
     """
@@ -26,22 +26,22 @@ def wiki_search(query: str) -> str:
         if not results:
             return "No Wikipedia results found."
         page = wikipedia.page(results[0], auto_suggest=False)
-        return f"Title: {page.title}\nContent:\n{page.content[:3000]}"
+        return f"Title: {page.title}\nContent:\n{page.content[:1800]}"
     except Exception as e:
         return f"Wikipedia lookup error: {e}"
 
 @tool
 def web_search(query: str) -> str:
-    """Searches the web and returns short snippets for the top 4 results.
+    """Searches the web and returns short snippets for the top 3 results.
     Args:
         query: The search query string.
     """
     try:
         with DDGS() as ddgs:
-            results = list(ddgs.text(query, max_results=4, backend="lite"))
+            results = list(ddgs.text(query, max_results=3, backend="lite"))
         if not results:
             return "No web results found."
-        return "\n".join([f"- {r.get('title')}: {r.get('body')}" for r in results])[:2000]
+        return "\n".join([f"- {r.get('title')}: {r.get('body')}" for r in results])[:1200]
     except Exception as e:
         return f"Web search error: {e}"
 
@@ -54,7 +54,7 @@ def get_youtube_transcript(video_id: str) -> str:
     try:
         transcript_list = YouTubeTranscriptApi().fetch(video_id)
         text = " ".join([snippet.text for snippet in transcript_list])
-        return text[:3000]
+        return text[:1800]
     except Exception as e:
         return f"Transcript error: {e}"
 
@@ -67,15 +67,15 @@ class BasicAgent:
 
         print("BasicAgent initialized with Groq CodeAgent...")
         self.model = LiteLLMModel(
-            model_id="groq/meta-llama/llama-4-scout-17b-16e-instruct",
+            model_id="groq/openai/gpt-oss-120b",
             api_key=api_key,
+            num_retries=0,  # Prevents 60-second hangs on rate limits
         )
-        # CodeAgent avoids Groq's tool_choice JSON errors
         self.agent = CodeAgent(
             tools=[wiki_search, web_search, get_youtube_transcript],
             model=self.model,
             additional_authorized_imports=["pandas", "numpy", "math", "re", "openpyxl"],
-            max_steps=5,
+            max_steps=3,
         )
 
     def __call__(self, question: str) -> str:
