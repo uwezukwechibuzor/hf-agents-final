@@ -4,22 +4,22 @@ import wikipedia
 import gradio as gr
 import requests
 import pandas as pd
-from groq import Groq
+from groq import Groq, RateLimitError
 from ddgs import DDGS
 from youtube_transcript_api import YouTubeTranscriptApi
 from smolagents import CodeAgent, Model, ChatMessage, tool
 
 # --- Constants ---
 DEFAULT_API_URL = "https://" + "agents-course-unit4-scoring.hf.space"
-GITHUB_REPO_URL = "https://github.com/uwezukwechibuzor/hf-agents-final"
+GITHUB_REPO_URL = "https://" + "github.com/uwezukwechibuzor/hf-agents-final"
 HF_USERNAME = "Uwezukwe"
 
-# --- Direct Groq Model Wrapper (Zero 60-Second Sleeps) ---
+# --- Direct Groq Model Wrapper with Smart 429 Recovery ---
 class FastGroqModel(Model):
     def __init__(self, model_id: str, api_key: str):
         super().__init__()
         self.model_id = model_id
-        self.client = Groq(api_key=api_key, max_retries=0, timeout=25.0)
+        self.client = Groq(api_key=api_key, max_retries=0, timeout=30.0)
 
     def generate(self, messages, stop_sequences=None, response_format=None, tools_to_call_from=None, **kwargs):
         formatted_msgs = []
@@ -34,13 +34,21 @@ class FastGroqModel(Model):
                 content = "\n".join([c.get("text", str(c)) if isinstance(c, dict) else str(c) for c in content])
             formatted_msgs.append({"role": role, "content": str(content)})
 
-        response = self.client.chat.completions.create(
-            model=self.model_id,
-            messages=formatted_msgs,
-            stop=stop_sequences,
-            temperature=0.1,
-        )
-        return ChatMessage(role="assistant", content=response.choices[0].message.content)
+        # Retry up to 2 times with a short 15s wait if TPM limit is hit
+        for attempt in range(3):
+            try:
+                response = self.client.chat.completions.create(
+                    model=self.model_id,
+                    messages=formatted_msgs,
+                    stop=stop_sequences,
+                    temperature=0.1,
+                )
+                return ChatMessage(role="assistant", content=response.choices[0].message.content)
+            except RateLimitError as e:
+                if "tokens per day" in str(e).lower():
+                    raise  # Don't wait if daily quota is exhausted
+                print(f"TPM limit hit, waiting 15s before retry ({attempt + 1}/2)...")
+                time.sleep(15)
 
 # --- Lightweight Tools ---
 @tool
@@ -93,17 +101,16 @@ class BasicAgent:
         if not api_key:
             raise ValueError("GROQ_API_KEY environment variable is not set!")
 
-        print("BasicAgent initialized with FastGroqModel...")
-        # Uses openai/gpt-oss-120b directly via Groq SDK with max_retries=0
+        print("BasicAgent initialized with Llama-3.3-70B...")
         self.model = FastGroqModel(
-            model_id="openai/gpt-oss-20b",
+            model_id="llama-3.3-70b-versatile",
             api_key=api_key,
         )
         self.agent = CodeAgent(
             tools=[wiki_search, web_search, get_youtube_transcript],
             model=self.model,
             additional_authorized_imports=["pandas", "numpy", "math", "re", "openpyxl"],
-            max_steps=3,
+            max_steps=4,
         )
 
     def __call__(self, question: str) -> str:
@@ -119,7 +126,7 @@ class BasicAgent:
             answer = answer.split("</think>")[-1].strip()
         answer = answer.strip("\"'`")
         print(f"--- Answer: {answer}")
-        time.sleep(2)
+        time.sleep(3)
         return answer
 
 def transcribe_audio(file_path: str) -> str:
@@ -197,7 +204,7 @@ def run_and_submit_all():
                 "Question": question_text[:90] + "...",
                 "Submitted Answer": f"ERROR: {e}",
             })
-            time.sleep(2)
+            time.sleep(3)
 
     if not answers_payload:
         return "No answers produced.", pd.DataFrame(results_log)
