@@ -1,10 +1,11 @@
 import os
 import time
+import json
 import wikipedia
 import gradio as gr
 import requests
 import pandas as pd
-from groq import Groq, RateLimitError
+from groq import Groq, RateLimitError, BadRequestError
 from ddgs import DDGS
 from youtube_transcript_api import YouTubeTranscriptApi
 from smolagents import CodeAgent, Model, ChatMessage, tool
@@ -14,12 +15,27 @@ DEFAULT_API_URL = "https://" + "agents-course-unit4-scoring.hf.space"
 GITHUB_REPO_URL = "https://" + "github.com/uwezukwechibuzor/hf-agents-final"
 HF_USERNAME = "Uwezukwe"
 
-# --- Direct Groq Model Wrapper with Smart 429 Recovery ---
+# --- Direct Groq Wrapper Tuned for openai/gpt-oss-20b ---
 class FastGroqModel(Model):
     def __init__(self, model_id: str, api_key: str):
         super().__init__()
         self.model_id = model_id
         self.client = Groq(api_key=api_key, max_retries=0, timeout=30.0)
+        # Register tools on the API call so gpt-oss-20b never triggers 'Tool choice is none'
+        self.api_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "python",
+                    "description": "Execute Python code to solve the task or call tools.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"code": {"type": "string"}},
+                        "required": ["code"],
+                    },
+                },
+            }
+        ]
 
     def generate(self, messages, stop_sequences=None, response_format=None, tools_to_call_from=None, **kwargs):
         formatted_msgs = []
@@ -34,21 +50,38 @@ class FastGroqModel(Model):
                 content = "\n".join([c.get("text", str(c)) if isinstance(c, dict) else str(c) for c in content])
             formatted_msgs.append({"role": role, "content": str(content)})
 
-        # Retry up to 2 times with a short 15s wait if TPM limit is hit
         for attempt in range(3):
             try:
                 response = self.client.chat.completions.create(
                     model=self.model_id,
                     messages=formatted_msgs,
-                    stop=stop_sequences,
+                    tools=self.api_tools,
+                    tool_choice="auto",
                     temperature=0.1,
                 )
-                return ChatMessage(role="assistant", content=response.choices[0].message.content)
+                msg = response.choices[0].message
+                # If gpt-oss-20b used a native tool call, wrap its code for CodeAgent
+                if msg.tool_calls:
+                    args = msg.tool_calls[0].function.arguments
+                    try:
+                        parsed = json.loads(args)
+                        code = parsed.get("code", args)
+                    except Exception:
+                        code = args
+                    return ChatMessage(role="assistant", content=f"<code>\n{code}\n</code>")
+                return ChatMessage(role="assistant", content=msg.content or "")
             except RateLimitError as e:
                 if "tokens per day" in str(e).lower():
-                    raise  # Don't wait if daily quota is exhausted
+                    raise
                 print(f"TPM limit hit, waiting 15s before retry ({attempt + 1}/2)...")
                 time.sleep(15)
+            except BadRequestError as e:
+                # Recover code even if Groq rejects a malformed native tool call
+                err_body = getattr(e, "body", {}) or {}
+                failed = err_body.get("error", {}).get("failed_generation", "")
+                if failed:
+                    return ChatMessage(role="assistant", content=f"<code>\n{failed}\n</code>")
+                raise
 
 # --- Lightweight Tools ---
 @tool
@@ -101,9 +134,9 @@ class BasicAgent:
         if not api_key:
             raise ValueError("GROQ_API_KEY environment variable is not set!")
 
-        print("BasicAgent initialized with Llama-3.3-70B...")
+        print("BasicAgent initialized with openai/gpt-oss-20b...")
         self.model = FastGroqModel(
-            model_id="llama-3.3-70b-versatile",
+            model_id="openai/gpt-oss-20b",
             api_key=api_key,
         )
         self.agent = CodeAgent(
@@ -126,7 +159,7 @@ class BasicAgent:
             answer = answer.split("</think>")[-1].strip()
         answer = answer.strip("\"'`")
         print(f"--- Answer: {answer}")
-        time.sleep(3)
+        time.sleep(4)
         return answer
 
 def transcribe_audio(file_path: str) -> str:
@@ -204,7 +237,7 @@ def run_and_submit_all():
                 "Question": question_text[:90] + "...",
                 "Submitted Answer": f"ERROR: {e}",
             })
-            time.sleep(3)
+            time.sleep(4)
 
     if not answers_payload:
         return "No answers produced.", pd.DataFrame(results_log)
@@ -223,19 +256,3 @@ def run_and_submit_all():
             f"Submission Successful!\n"
             f"User: {result_data.get('username')}\n"
             f"Overall Score: {result_data.get('score', 'N/A')}% "
-            f"({result_data.get('correct_count', '?')}/{result_data.get('total_attempted', '?')} correct)\n"
-            f"Message: {result_data.get('message', 'No message received.')}"
-        )
-        return final_status, pd.DataFrame(results_log)
-    except Exception as e:
-        return f"Submission Failed: {e}", pd.DataFrame(results_log)
-
-with gr.Blocks() as demo:
-    gr.Markdown("# Groq Agent Evaluation Runner (Local)")
-    run_button = gr.Button("Run Evaluation & Submit All Answers", variant="primary")
-    status_output = gr.Textbox(label="Run Status / Submission Result", lines=5, interactive=False)
-    results_table = gr.DataFrame(label="Questions and Agent Answers", wrap=True)
-    run_button.click(fn=run_and_submit_all, outputs=[status_output, results_table])
-
-if __name__ == "__main__":
-    demo.launch()
