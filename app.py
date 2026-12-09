@@ -21,7 +21,6 @@ class FastGroqModel(Model):
         super().__init__()
         self.model_id = model_id
         self.client = Groq(api_key=api_key, max_retries=0, timeout=30.0)
-        # Register tools on the API call so gpt-oss-20b never triggers 'Tool choice is none'
         self.api_tools = [
             {
                 "type": "function",
@@ -60,7 +59,6 @@ class FastGroqModel(Model):
                     temperature=0.1,
                 )
                 msg = response.choices[0].message
-                # If gpt-oss-20b used a native tool call, wrap its code for CodeAgent
                 if msg.tool_calls:
                     args = msg.tool_calls[0].function.arguments
                     try:
@@ -76,7 +74,6 @@ class FastGroqModel(Model):
                 print(f"TPM limit hit, waiting 15s before retry ({attempt + 1}/2)...")
                 time.sleep(15)
             except BadRequestError as e:
-                # Recover code even if Groq rejects a malformed native tool call
                 err_body = getattr(e, "body", {}) or {}
                 failed = err_body.get("error", {}).get("failed_generation", "")
                 if failed:
@@ -256,3 +253,19 @@ def run_and_submit_all():
             f"Submission Successful!\n"
             f"User: {result_data.get('username')}\n"
             f"Overall Score: {result_data.get('score', 'N/A')}% "
+            f"({result_data.get('correct_count', '?')}/{result_data.get('total_attempted', '?')} correct)\n"
+            f"Message: {result_data.get('message', 'No message received.')}"
+        )
+        return final_status, pd.DataFrame(results_log)
+    except Exception as e:
+        return f"Submission Failed: {e}", pd.DataFrame(results_log)
+
+with gr.Blocks() as demo:
+    gr.Markdown("# Groq Agent Evaluation Runner (Local)")
+    run_button = gr.Button("Run Evaluation & Submit All Answers", variant="primary")
+    status_output = gr.Textbox(label="Run Status / Submission Result", lines=5, interactive=False)
+    results_table = gr.DataFrame(label="Questions and Agent Answers", wrap=True)
+    run_button.click(fn=run_and_submit_all, outputs=[status_output, results_table])
+
+if __name__ == "__main__":
+    demo.launch()
