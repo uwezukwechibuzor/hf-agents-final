@@ -6,17 +6,18 @@ import requests
 import pandas as pd
 from groq import Groq
 from ddgs import DDGS
-from smolagents import ToolCallingAgent, LiteLLMModel, tool
+from youtube_transcript_api import YouTubeTranscriptApi
+from smolagents import CodeAgent, LiteLLMModel, tool
 
 # --- Constants ---
 DEFAULT_API_URL = "https://" + "agents-course-unit4-scoring.hf.space"
 GITHUB_REPO_URL = "https://github.com/uwezukwechibuzor/hf-agents-final"
 HF_USERNAME = "Uwezukwe"
 
-# --- Custom Lightweight Tools (Prevents Token Limit & Connection Crashes) ---
+# --- Lightweight Tools ---
 @tool
 def wiki_search(query: str) -> str:
-    """Searches Wikipedia and returns a concise summary of the top matching page.
+    """Searches Wikipedia and returns the top matching page content (up to 3000 chars).
     Args:
         query: The topic, person, or event to look up on Wikipedia.
     """
@@ -25,7 +26,7 @@ def wiki_search(query: str) -> str:
         if not results:
             return "No Wikipedia results found."
         page = wikipedia.page(results[0], auto_suggest=False)
-        return f"Title: {page.title}\nContent:\n{page.content[:3500]}"
+        return f"Title: {page.title}\nContent:\n{page.content[:3000]}"
     except Exception as e:
         return f"Wikipedia lookup error: {e}"
 
@@ -40,23 +41,22 @@ def web_search(query: str) -> str:
             results = list(ddgs.text(query, max_results=4, backend="lite"))
         if not results:
             return "No web results found."
-        formatted = [f"- {r.get('title')}: {r.get('body')}" for r in results]
-        return "\n".join(formatted)[:2500]
+        return "\n".join([f"- {r.get('title')}: {r.get('body')}" for r in results])[:2000]
     except Exception as e:
         return f"Web search error: {e}"
 
 @tool
-def run_python(code: str) -> str:
-    """Executes Python code for math, text reversal, logic, or reading Excel/Python files. Store the output in a variable named `result`.
+def get_youtube_transcript(video_id: str) -> str:
+    """Fetches the spoken transcript of a YouTube video using its 11-character video ID.
     Args:
-        code: Valid Python code to execute. Assign final value to `result`.
+        video_id: The YouTube video ID (e.g., '1htKBjuUWec').
     """
-    local_vars = {}
     try:
-        exec(code, {"__builtins__": __builtins__}, local_vars)
-        return str(local_vars.get("result", "Code ran successfully (set `result` variable to see output)."))[:2000]
+        transcript_list = YouTubeTranscriptApi().fetch(video_id)
+        text = " ".join([snippet.text for snippet in transcript_list])
+        return text[:3000]
     except Exception as e:
-        return f"Python execution error: {e}"
+        return f"Transcript error: {e}"
 
 # --- Agent Definition ---
 class BasicAgent:
@@ -65,32 +65,33 @@ class BasicAgent:
         if not api_key:
             raise ValueError("GROQ_API_KEY environment variable is not set!")
 
-        print("BasicAgent initialized with Groq (Optimized)...")
+        print("BasicAgent initialized with Groq CodeAgent...")
         self.model = LiteLLMModel(
             model_id="groq/openai/gpt-oss-120b",
             api_key=api_key,
         )
-        self.agent = ToolCallingAgent(
-            tools=[wiki_search, web_search, run_python],
+        # CodeAgent avoids Groq's tool_choice JSON errors
+        self.agent = CodeAgent(
+            tools=[wiki_search, web_search, get_youtube_transcript],
             model=self.model,
-            max_steps=4,
+            additional_authorized_imports=["pandas", "numpy", "math", "re", "openpyxl"],
+            max_steps=5,
         )
 
     def __call__(self, question: str) -> str:
         print(f"\n--- Question: {question[:70]}...")
         prompt = (
-            "Answer the question accurately using tools if needed. "
-            "CRITICAL: Output ONLY the exact final answer (a single number, word, or comma-separated list). "
+            "Solve the question accurately using Python code or tools if needed. "
+            "Call final_answer() with ONLY the exact final answer (a single number, word, or comma-separated list). "
             "Do NOT include sentences, explanations, markdown, or 'FINAL ANSWER'.\n\n"
             f"Question: {question}"
         )
         answer = str(self.agent.run(prompt)).strip()
-        # Clean up any accidental thinking tags or quotes
         if "</think>" in answer:
             answer = answer.split("</think>")[-1].strip()
         answer = answer.strip("\"'`")
         print(f"--- Answer: {answer}")
-        time.sleep(4)  # Keeps TPM safely under Groq's free limit
+        time.sleep(5)  # Keeps TPM safely under Groq's 8,000 limit
         return answer
 
 def transcribe_audio(file_path: str) -> str:
@@ -149,7 +150,7 @@ def run_and_submit_all():
                         transcript = transcribe_audio(local_path)
                         question_text += f"\n\n[Audio Transcript]: {transcript}"
                     else:
-                        question_text += f"\n\n[Attached file at local path: '{local_path}']"
+                        question_text += f"\n\n[Attached file saved at: '{local_path}'. Read it with Python.]"
             except Exception as e:
                 print(f"Failed to download {file_name}: {e}")
 
@@ -168,7 +169,7 @@ def run_and_submit_all():
                 "Question": question_text[:90] + "...",
                 "Submitted Answer": f"ERROR: {e}",
             })
-            time.sleep(5)
+            time.sleep(6)
 
     if not answers_payload:
         return "No answers produced.", pd.DataFrame(results_log)
