@@ -67,7 +67,7 @@ class BasicAgent:
 
         print("BasicAgent initialized with Groq CodeAgent...")
         self.model = LiteLLMModel(
-            model_id="groq/openai/gpt-oss-120b",
+            model_id="groq/meta-llama/llama-4-scout-17b-16e-instruct",
             api_key=api_key,
         )
         # CodeAgent avoids Groq's tool_choice JSON errors
