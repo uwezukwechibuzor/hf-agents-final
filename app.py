@@ -7,7 +7,7 @@ from groq import Groq
 from smolagents import CodeAgent, DuckDuckGoSearchTool, LiteLLMModel
 
 # --- Constants ---
-DEFAULT_API_URL = "https://hf.space"
+DEFAULT_API_URL = "https://" + "agents-course-unit4-scoring.hf.space"
 
 # IMPORTANT: Update this to your actual public GitHub repo URL before submitting
 GITHUB_REPO_URL = "https://github.com/uwezukwechibuzor/hf-agents-final"
