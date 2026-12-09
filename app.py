@@ -96,7 +96,7 @@ class BasicAgent:
         print("BasicAgent initialized with FastGroqModel...")
         # Uses openai/gpt-oss-120b directly via Groq SDK with max_retries=0
         self.model = FastGroqModel(
-            model_id="openai/gpt-oss-120b",
+            model_id="openai/gpt-oss-20b",
             api_key=api_key,
         )
         self.agent = CodeAgent(
