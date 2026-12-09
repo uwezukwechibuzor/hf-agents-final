@@ -10,7 +10,7 @@ from smolagents import ToolCallingAgent, LiteLLMModel, tool
 
 # --- Constants ---
 DEFAULT_API_URL = "https://" + "agents-course-unit4-scoring.hf.space"
-GITHUB_REPO_URL = "https://github.com"
+GITHUB_REPO_URL = "https://github.com/uwezukwechibuzor/hf-agents-final"
 HF_USERNAME = "Uwezukwe"
 
 # --- Custom Lightweight Tools (Prevents Token Limit & Connection Crashes) ---
@@ -67,7 +67,7 @@ class BasicAgent:
 
         print("BasicAgent initialized with Groq (Optimized)...")
         self.model = LiteLLMModel(
-            model_id="groq/qwen/qwen3-32b",
+            model_id="groq/openai/gpt-oss-120b",
             api_key=api_key,
         )
         self.agent = ToolCallingAgent(
