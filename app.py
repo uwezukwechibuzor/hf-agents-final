@@ -10,7 +10,7 @@ from smolagents import CodeAgent, DuckDuckGoSearchTool, LiteLLMModel
 DEFAULT_API_URL = "https://hf.space"
 
 # IMPORTANT: Update this to your actual public GitHub repo URL before submitting
-GITHUB_REPO_URL = "https://github.com/uwezukwechibuzor/hf-agents-final.git"
+GITHUB_REPO_URL = "https://github.com/uwezukwechibuzor/hf-agents-final"
 HF_USERNAME = "Uwezukwe"
 
 
