@@ -1,4 +1,6 @@
+import ast
 import os
+import re
 import time
 import json
 import wikipedia
@@ -14,6 +16,89 @@ from smolagents import CodeAgent, Model, ChatMessage, tool
 DEFAULT_API_URL = "https://" + "agents-course-unit4-scoring.hf.space"
 GITHUB_REPO_URL = "https://" + "github.com/uwezukwechibuzor/hf-agents-final"
 HF_USERNAME = "Uwezukwe"
+
+def _is_valid_python(code: str) -> bool:
+    try:
+        ast.parse(code)
+        return True
+    except SyntaxError:
+        return False
+
+
+def extract_python_code(raw: str) -> str:
+    """Pull executable Python out of gpt-oss tool-call payloads.
+
+    The model often returns arguments as
+    {"name": "python", "arguments": <unquoted code> "}
+    instead of JSON. CodeAgent then tries to run that wrapper and fails.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return text
+
+    fenced = re.search(r"```(?:python|py)?\s*\n?(.*?)```", text, re.DOTALL)
+    if fenced:
+        text = fenced.group(1).strip()
+
+    if text.startswith("<code>") and text.endswith("</code>"):
+        text = text[len("<code>"):-len("</code>")].strip()
+
+    try:
+        parsed = json.loads(text)
+    except Exception:
+        parsed = None
+    if isinstance(parsed, dict):
+        code = parsed.get("code")
+        arguments = parsed.get("arguments")
+        if code is None and isinstance(arguments, dict):
+            code = arguments.get("code")
+        if code is None and isinstance(arguments, str):
+            code = arguments
+        if isinstance(code, str) and code.strip():
+            return extract_python_code(code)
+
+    stripped = re.sub(
+        r'^\s*\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:\s*',
+        "",
+        text,
+        count=1,
+        flags=re.DOTALL,
+    )
+    if stripped != text:
+        stripped = re.sub(r'\s*"\s*\}\s*$', "", stripped.strip())
+        stripped = re.sub(r"\s*\}\s*$", "", stripped.strip())
+        return extract_python_code(stripped)
+
+    code_field = re.search(r'"code"\s*:\s*', text)
+    if code_field and not _is_valid_python(text):
+        tail = text[code_field.end():].strip()
+        if tail.startswith('"') or tail.startswith("'"):
+            quote = tail[0]
+            tail = tail[1:]
+            tail = re.sub(rf"{quote}\s*\}}\s*$", "", tail)
+        else:
+            tail = re.sub(r"\s*\}\s*$", "", tail)
+        return extract_python_code(tail)
+
+    embedded = re.search(r'\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:', text)
+    if embedded and embedded.start() > 0:
+        return extract_python_code(text[embedded.start():])
+
+    lines = text.splitlines()
+    while lines and lines[-1].strip() in {'"}', "}", '"', "'}", "'}"}:
+        lines.pop()
+    candidate = "\n".join(lines).strip()
+    if candidate and _is_valid_python(candidate):
+        return candidate
+    return text
+
+
+def _code_message(raw: str) -> ChatMessage:
+    code = extract_python_code(raw)
+    if "<code>" in code and "</code>" in code:
+        return ChatMessage(role="assistant", content=code)
+    return ChatMessage(role="assistant", content=f"<code>\n{code}\n</code>")
+
 
 # --- Direct Groq Wrapper Tuned for openai/gpt-oss-20b ---
 class FastGroqModel(Model):
@@ -49,7 +134,8 @@ class FastGroqModel(Model):
                 content = "\n".join([c.get("text", str(c)) if isinstance(c, dict) else str(c) for c in content])
             formatted_msgs.append({"role": role, "content": str(content)})
 
-        for attempt in range(3):
+        last_rate_limit = None
+        for attempt in range(4):
             try:
                 response = self.client.chat.completions.create(
                     model=self.model_id,
@@ -60,25 +146,22 @@ class FastGroqModel(Model):
                 )
                 msg = response.choices[0].message
                 if msg.tool_calls:
-                    args = msg.tool_calls[0].function.arguments
-                    try:
-                        parsed = json.loads(args)
-                        code = parsed.get("code", args)
-                    except Exception:
-                        code = args
-                    return ChatMessage(role="assistant", content=f"<code>\n{code}\n</code>")
-                return ChatMessage(role="assistant", content=msg.content or "")
+                    return _code_message(msg.tool_calls[0].function.arguments or "")
+                return _code_message(msg.content or "")
             except RateLimitError as e:
                 if "tokens per day" in str(e).lower():
                     raise
-                print(f"TPM limit hit, waiting 15s before retry ({attempt + 1}/2)...")
-                time.sleep(15)
+                last_rate_limit = e
+                wait = 15 * (attempt + 1)
+                print(f"TPM limit hit, waiting {wait}s before retry ({attempt + 1}/4)...")
+                time.sleep(wait)
             except BadRequestError as e:
                 err_body = getattr(e, "body", {}) or {}
                 failed = err_body.get("error", {}).get("failed_generation", "")
                 if failed:
-                    return ChatMessage(role="assistant", content=f"<code>\n{failed}\n</code>")
+                    return _code_message(failed)
                 raise
+        raise last_rate_limit
 
 # --- Lightweight Tools ---
 @tool
@@ -92,6 +175,19 @@ def wiki_search(query: str) -> str:
         if not results:
             return "No Wikipedia results found."
         page = wikipedia.page(results[0], auto_suggest=False)
+        query_words = {w.lower() for w in re.findall(r"[A-Za-z]{5,}", query)}
+        best_section = None
+        best_body = ""
+        for section in page.sections:
+            section_words = {w.lower() for w in re.findall(r"[A-Za-z]{5,}", section)}
+            if not (query_words & section_words):
+                continue
+            body = page.section(section) or ""
+            if len(body) > len(best_body):
+                best_section = section
+                best_body = body
+        if best_section:
+            return f"Title: {page.title}\nSection: {best_section}\nContent:\n{best_body[:1800]}"
         return f"Title: {page.title}\nContent:\n{page.content[:1800]}"
     except Exception as e:
         return f"Wikipedia lookup error: {e}"
